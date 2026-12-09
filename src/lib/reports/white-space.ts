@@ -551,7 +551,7 @@ export async function generateWhiteSpaceAnalysis(
   // Step 4: algorithmic ranking of top opportunities before we ask the
   // LLM to interpret. Ranking is deterministic — the LLM cannot invent
   // an opportunity that wasn't identified from the data.
-  const opportunities = rankOpportunities(dimensionsWithBroader, totalProjects, scopeUniverseCount)
+  const opportunities = rankOpportunities(dimensionsWithBroader, projects, totalProjects, scopeUniverseCount)
 
   // Step 5: LLM narrative for overview + per-dimension + per-opportunity.
   // Narrative is grounded in the fixed data structure — the LLM sees
@@ -1641,12 +1641,49 @@ async function addBroaderNihCounts(
  * rule-based signals. The LLM writes rationale for the top 5, but
  * cannot invent opportunities not surfaced by these rules.
  */
+/**
+ * Count how many sample projects literally mention a category — by its
+ * display name or any of its keywords — in title+abstract.
+ *
+ * This reconciles a computed projectCount===0 against the project set the
+ * report actually retrieved. Project inclusion is embedding-driven
+ * (semantic), while category scoring runs through a Haiku/keyword path;
+ * the two can disagree. When they do, a category can read as having zero
+ * sample projects even though a project the report lists plainly uses it
+ * (e.g. an iPSC-based organoid project classified under a different cell
+ * source). Shipping "absent-in-topic" in that state contradicts the
+ * report's own project list and reads as a classifier artifact in
+ * diligence. A single literal match is enough to prove the category is
+ * NOT absent.
+ */
+function literalSampleMatchCount(
+  cat: CoverageCategory,
+  searchables: string[],
+): number {
+  const terms = [cat.name, ...cat.keywords]
+    .map((t) => t.toLowerCase())
+    .filter((t) => t.length >= MIN_KEYWORD_LENGTH)
+  if (terms.length === 0) return 0
+  let n = 0
+  for (const text of searchables) {
+    if (terms.some((t) => matchesKeyword(text, t))) n++
+  }
+  return n
+}
+
 function rankOpportunities(
   dimensions: CoverageDimension[],
+  projects: ProjectItem[],
   totalProjects: number,
   scopeUniverseCount: number | null,
 ): WhiteSpaceOpportunity[] {
   const candidates: WhiteSpaceOpportunity[] = []
+
+  // Lowercased title+abstract per project, built once, for the
+  // absent-in-topic reconciliation guard below.
+  const searchables = projects.map(
+    (p) => `${p.title || ''} ${p.abstract || ''}`.toLowerCase(),
+  )
 
   // BASE-RATE NORMALIZATION (r31 audit fix). Prior logic compared raw
   // counts: broader_count / sample_count >= 5 flagged a gap. That's
@@ -1668,30 +1705,57 @@ function rankOpportunities(
 
   for (const dim of dimensions) {
     for (const cat of dim.categories) {
-      const sampleShare = totalProjects > 0 ? cat.projectCount / totalProjects : 0
       const broaderCount = cat.broaderNihCount
       const broaderShare = canNormalize && broaderCount > 0 ? broaderCount / scopeUniverseCount! : 0
+
+      // Effective sample count/share. Starts from the computed count, but
+      // the absent-in-topic reconciliation below may raise it off zero
+      // when the retrieved sample literally contains the category. It is
+      // only ever raised, never lowered, so this cannot suppress a real
+      // gap — it only prevents a provably-false "absent" claim.
+      let effectiveCount = cat.projectCount
+      let effectiveShare = totalProjects > 0 ? effectiveCount / totalProjects : 0
 
       let signal: WhiteSpaceOpportunity['gapSignal'] | null = null
 
       // Hard floor: broader-NIH < 30 disqualifies from ranked list.
       if (broaderCount < 30 && broaderCount !== -1) continue
 
+      // Reconcile an apparent absence against the actual project sample
+      // before trusting it. See literalSampleMatchCount for why the two
+      // can disagree.
+      if (cat.projectCount === 0) {
+        const literal = literalSampleMatchCount(cat, searchables)
+        if (literal > 0) {
+          console.warn(
+            `[White Space] Reconciliation: "${dim.name} / ${cat.name}" ` +
+            `scored 0 but ${literal} retrieved project(s) literally match — ` +
+            `suppressing absent-in-topic (scoring artifact, not a true absence).`,
+          )
+          effectiveCount = literal
+          effectiveShare = totalProjects > 0 ? literal / totalProjects : 0
+        }
+      }
+
       if (canNormalize) {
         // Share-normalized signals — the correct math.
         // absent-in-topic: 0 sample projects but broader-share is
-        // meaningful (>=2% of the scope universe).
-        if (cat.projectCount === 0 && broaderShare >= MIN_BROADER_SHARE) {
+        // meaningful (>=2% of the scope universe). effectiveCount (not the
+        // raw count) gates this so a reconciled category can't be called
+        // absent.
+        if (effectiveCount === 0 && broaderShare >= MIN_BROADER_SHARE) {
           signal = 'absent-in-topic'
         }
         // sample-under-broader: sample-share materially below broader-
         // share. broaderShare must be at least MIN_BROADER_SHARE AND
         // broaderShare / sampleShare must exceed the threshold. This is
-        // the ONLY correct way to identify underrepresentation.
+        // the ONLY correct way to identify underrepresentation. A
+        // reconciled category (effectiveCount raised off zero) falls
+        // through to here and can still surface as underrepresented.
         else if (
           broaderShare >= MIN_BROADER_SHARE &&
-          sampleShare > 0 &&
-          broaderShare / sampleShare >= SHARE_RATIO_THRESHOLD
+          effectiveShare > 0 &&
+          broaderShare / effectiveShare >= SHARE_RATIO_THRESHOLD
         ) {
           signal = 'sample-under-broader'
         }
@@ -1704,12 +1768,12 @@ function rankOpportunities(
         // case). Use the old raw-ratio logic but this branch is
         // unlikely to fire in production.
         const BROADER_FLOOR = 30
-        if (cat.projectCount === 0 && broaderCount >= BROADER_FLOOR) {
+        if (effectiveCount === 0 && broaderCount >= BROADER_FLOOR) {
           signal = 'absent-in-topic'
         } else if (
-          sampleShare < SPARSE_SHARE_THRESHOLD &&
+          effectiveShare < SPARSE_SHARE_THRESHOLD &&
           broaderCount >= BROADER_FLOOR &&
-          broaderCount / Math.max(cat.projectCount, 1) >= BROADER_TO_SAMPLE_RATIO_THRESHOLD
+          broaderCount / Math.max(effectiveCount, 1) >= BROADER_TO_SAMPLE_RATIO_THRESHOLD
         ) {
           signal = 'sample-under-broader'
         }
@@ -1719,8 +1783,8 @@ function rankOpportunities(
         candidates.push({
           dimensionName: dim.name,
           categoryName: cat.name,
-          sampleCount: cat.projectCount,
-          sampleShare,
+          sampleCount: effectiveCount,
+          sampleShare: effectiveShare,
           broaderNihCount: broaderCount,
           gapSignal: signal,
           rationale: '', // filled in step 5
