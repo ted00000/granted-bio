@@ -14,7 +14,7 @@
 // no fragile JSON-parsing on prose responses.
 
 import Anthropic from '@anthropic-ai/sdk'
-import type { PatentItem, TrialItem } from './types'
+import type { PatentItem, ProjectItem, TrialItem } from './types'
 import { generateStructured } from './llm-json'
 
 const anthropic = new Anthropic()
@@ -332,6 +332,132 @@ Call record_verdicts with one verdict per item. Use the exact ID (NCT_ID for tri
     trialsExcluded,
     patentsExcluded,
   }
+}
+
+/**
+ * Annotate the top-by-similarity projects with a 3-way topical-relevance
+ * verdict, in place (sets `topicalRelevance` on each judged item).
+ *
+ * Why this exists: the "Top Projects by Relevance" list is selected by
+ * cosine similarity alone, and similarity conflates methodology-adjacent
+ * work with on-topic work. For "brain organoid electrophysiology", an
+ * in-vivo Neuropixels recording project scores ~0.60 — among the highest
+ * — because it shares recording/probe vocabulary, despite having no
+ * organoid. A numeric floor can't separate them (the off-topic items are
+ * high-similarity); a judgment can. This mirrors the verdict pass trials
+ * and patents already get.
+ *
+ * Only the top `judgeTopN` candidates are judged — they are the only ones
+ * that can reach a top-10 list, and judging all N projects would be
+ * needless cost. The full project array is NOT trimmed or reordered here;
+ * downstream consumers (white space, funding stats) see every project
+ * unchanged. The verdict only re-ranks the top-projects slice (see
+ * topRelevantProjects). Fails open: on any error, verdicts stay undefined
+ * and ordering falls back to pure similarity.
+ */
+export async function annotateProjectsByRelevance(
+  topic: string,
+  projects: ProjectItem[],
+  usageTracker: LocalUsageTracker,
+  // Judge a pool comfortably larger than the 10-project list so that,
+  // after tangential/unrelated items are demoted, there are still enough
+  // "relevant" projects to fill the top 10 without falling back to
+  // tangential backfill. On strong-match reports the top ~20 by
+  // similarity can be <10 relevant once methodology-adjacent work is
+  // demoted; widening to 40 pulls genuinely on-topic work up from the
+  // ranks just below the similarity cliff.
+  judgeTopN = 40,
+): Promise<void> {
+  if (projects.length === 0) return
+
+  const candidates = projects
+    .slice()
+    .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
+    .slice(0, judgeTopN)
+
+  const lines = candidates.map((p) => {
+    const abstractExcerpt = (p.abstract || '').slice(0, 220).replace(/\n/g, ' ')
+    return `${p.application_id} | ${p.title || '(untitled)'}${abstractExcerpt ? ' | ' + abstractExcerpt : ''}`
+  })
+
+  const prompt = `Report topic: "${topic}"
+
+The NIH-funded projects below were retrieved as the closest matches to this topic by semantic similarity. Semantic similarity conflates projects that SHARE VOCABULARY with projects that are actually ABOUT the topic — e.g. for "brain organoid electrophysiology", an in-vivo Neuropixels recording study scores high because it shares "electrophysiology / recording / silicon probe" language, but it studies a living brain, not an organoid.
+
+Judge each project's topical relevance to "${topic}":
+- "relevant": the project is genuinely about the topic (the topic's core subject is what the project studies or builds).
+- "tangential": shares methodology, tools, disease area, or vocabulary with the topic but studies a different primary subject (e.g. in-vivo recording when the topic is organoid recording; a recording-electrode advance applied outside the topic's model system).
+- "unrelated": off-topic despite surfacing in the match set.
+
+Anchor on the topic's CORE SUBJECT, not shared technique. When in doubt between relevant/tangential, prefer tangential.
+
+## PROJECTS (${candidates.length})
+${lines.join('\n')}
+
+Call record_verdicts with one verdict per project, using the exact application_id. Every project id above must appear exactly once.`
+
+  interface VerdictEntry {
+    id: string
+    verdict: RelevanceVerdict
+  }
+  interface VerdictToolInput {
+    verdicts?: VerdictEntry[]
+  }
+
+  const result = await generateStructured<VerdictToolInput>({
+    client: anthropic,
+    model: 'claude-sonnet-4-6',
+    prompt,
+    maxTokens: 2000,
+    timeoutMs: 90_000,
+    usageTracker,
+    toolName: 'record_verdicts',
+    toolDescription:
+      'Record a 3-way topical-relevance verdict (relevant / tangential / unrelated) for every project in the input.',
+    schema: {
+      type: 'object',
+      properties: {
+        verdicts: {
+          type: 'array',
+          description: 'One verdict per input project. Use application_id as the id.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              verdict: {
+                type: 'string',
+                enum: ['relevant', 'tangential', 'unrelated'],
+              },
+            },
+            required: ['id', 'verdict'],
+          },
+        },
+      },
+      required: ['verdicts'],
+    },
+  })
+
+  if (!result) {
+    console.warn('[Relevance Filter] Project verdicts call failed; leaving top-projects order as pure similarity')
+    return
+  }
+
+  const verdictMap = new Map<string, RelevanceVerdict>()
+  for (const v of result.verdicts ?? []) {
+    if (v?.id && isVerdict(v.verdict)) verdictMap.set(v.id, v.verdict)
+  }
+  let demoted = 0
+  for (const p of candidates) {
+    const verdict = verdictMap.get(p.application_id)
+    if (verdict) {
+      p.topicalRelevance = verdict
+      if (verdict !== 'relevant') demoted++
+    }
+  }
+  console.log(
+    `[Relevance Filter] projects: judged top ${candidates.length} by similarity, ` +
+    `${demoted} demoted below relevant (tangential/unrelated) in the top-projects ranking.`,
+  )
 }
 
 function isVerdict(v: unknown): v is RelevanceVerdict {

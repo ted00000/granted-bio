@@ -50,6 +50,15 @@ export interface ProjectItem {
   primary_category: string | null
   similarity: number | null  // Semantic similarity score (0-1)
   match_tier: 'precise' | 'balanced' | 'broad' | null  // Match quality tier
+  // 3-way topical-relevance verdict from the AI relevance pass. Set only
+  // on the top-by-similarity candidates that feed the "Top Projects by
+  // Relevance" list (see annotateProjectsByRelevance). Undefined on
+  // projects not judged. Guards against embedding similarity surfacing
+  // methodology-adjacent but off-topic work in the top list: cosine
+  // similarity alone rates e.g. in-vivo Neuropixels recording as "near"
+  // brain-organoid electrophysiology because they share recording
+  // vocabulary, even though it lacks the organoid anchor.
+  topicalRelevance?: 'relevant' | 'tangential' | 'unrelated'
   // RePORTER audit fields (2026-09 audit + 2026-09-18 consumption push).
   // Populated on new/updated projects; NULL for legacy rows loaded
   // before the audit columns were added.
