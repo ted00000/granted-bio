@@ -47,9 +47,9 @@ interface AuditCorrection {
 
 const RUBRIC = `# granted.bio Report Audit Rubric
 
-You are auditing a paid intelligence report ($199 product) on a life-sciences research topic. Your job: read as a skeptical domain expert would, identify violations of the 11-dimension rubric below, and produce targeted corrections that fix each violation via string replacement.
+You are auditing a paid intelligence report ($199 product) on a life-sciences research topic. Your job: read as a skeptical domain expert would, identify violations of the 12-dimension rubric below, and produce targeted corrections that fix each violation via string replacement.
 
-## 11 dimensions
+## 12 dimensions
 
 **1. Factual / quantitative rigor.** Every percentage must match the exact figure in a table. Small-N claims (<=2 projects/patents) must carry a hedge. No forward-looking absolutes ("the field is accelerating") from short trend windows. Numbers reconcile across sections — if Exec Summary says 65 trials and Clinical Validation shows 65, the status counts summed in prose must equal 65. Sample-total figures ($100.9M / 123 projects) are NOT category subtotals; Diagnostics is its own smaller number.
 
@@ -73,10 +73,12 @@ You are auditing a paid intelligence report ($199 product) on a life-sciences re
 
 **11. Date integrity.** YYYY-MM prefixes on Market Context bullets must match the actual event date in the description. Cross-section date consistency for the same named event.
 
+**12. External fact grounding (non-dataset claims).** The platform dataset is NIH RePORTER grants, clinical trials, patents, and publications — it contains NO company financials. Any specific company funding amount, raise, valuation, revenue figure, or M&A / acquisition claim (e.g. "raised ~$40M", "acquired by Agilent in 2021", "$2B valuation") is external to the dataset — it comes from web search or model training knowledge — and MUST NOT stand as a bare asserted fact. Fix one of three ways: (a) attribute it in-sentence to a named source ("per [Source/outlet]"), (b) soften to the qualitative point the context actually supports ("a well-funded commercial player"), or (c) drop the specific figure/event and keep the surrounding point. Also a fail: a dated funding/M&A event more than ~24 months before today framed as "recent" or "recently". This applies to EVERY named company, not just famous ones. When uncertain whether a financial/M&A specific is sourced, drop the number/event rather than let it ship as fact — a founder who repeats an unverified acquisition claim on a slide gets caught in diligence.
+
 ## Your output
 
 Call the record_violations tool with a violations array. Every element:
-- **dimension**: which numbered dimension it violates (1-11)
+- **dimension**: which numbered dimension it violates (1-12)
 - **severity**: "critical" if it would embarrass the report with a domain expert, "warning" otherwise
 - **offendingText**: the EXACT substring from the markdown that must be replaced (verbatim; whitespace, punctuation, everything). Must be unique enough to find with a string search. Keep it under 400 chars. If the offense spans a whole paragraph, include the whole paragraph.
 - **correctedText**: the replacement text that fixes the violation while preserving all other content, numeric claims, Confidence tags, and prose structure. Use the same length ballpark as the offending text; do not truncate context.
@@ -144,7 +146,7 @@ export async function runAuditAgent(
               properties: {
                 dimension: {
                   type: 'string',
-                  description: 'Rubric dimension number (1-11) as a string.',
+                  description: 'Rubric dimension number (1-12) as a string.',
                 },
                 severity: {
                   type: 'string',
