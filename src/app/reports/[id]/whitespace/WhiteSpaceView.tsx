@@ -14,6 +14,7 @@
 
 import { MarkdownRenderer } from '../MarkdownRenderer'
 import { SectionLabel } from '../SectionLabel'
+import { DimensionCategoryTable } from './DimensionCategoryTable'
 import { Compass, AlertTriangle } from 'lucide-react'
 
 interface Category {
@@ -69,13 +70,6 @@ const GAP_SIGNAL_STYLES: Record<Opportunity['gapSignal'], { chip: string; label:
   'absent-in-topic':      { chip: 'bg-rose-50 text-rose-800',      label: 'Absent in topic' },
   'sparse-in-topic':      { chip: 'bg-amber-50 text-amber-800',    label: 'Sparse in topic' },
   'sample-under-broader': { chip: 'bg-sky-50 text-sky-800',        label: 'Under-represented' },
-}
-
-function formatMoney(n: number): string {
-  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(1)}B`
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `$${(n / 1_000).toFixed(0)}K`
-  return `$${n}`
 }
 
 export function WhiteSpaceView({ whiteSpace }: { whiteSpace: WhiteSpace | null }) {
@@ -147,64 +141,12 @@ export function WhiteSpaceView({ whiteSpace }: { whiteSpace: WhiteSpace | null }
                 </p>
 
                 {dim.categories.length > 0 && (
-                  <div className="my-4 -mx-6 overflow-x-auto">
-                    <table className="w-full text-sm border-collapse">
-                      <thead>
-                        <tr className="border-y border-gray-200 bg-gray-50/60">
-                          <th className="px-6 py-2 text-left text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                            Category
-                          </th>
-                          <th className="px-4 py-2 text-right text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                            Sample
-                          </th>
-                          <th className="px-4 py-2 text-right text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                            Funding
-                          </th>
-                          <th className="px-6 py-2 text-right text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                            {whiteSpace.broaderNihScopeLabel ? 'Broader NIH' : 'NIH-wide'}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {dim.categories.map((cat) => {
-                          const share = whiteSpace.totalProjects > 0
-                            ? ((cat.projectCount / whiteSpace.totalProjects) * 100).toFixed(0)
-                            : '0'
-                          return (
-                            <tr key={cat.name} className="border-b border-gray-100 last:border-b-0">
-                              <td className="px-6 py-2 text-[14px] text-gray-900">
-                                {cat.name}
-                              </td>
-                              <td className="px-4 py-2 text-[14px] text-gray-700 tabular-nums text-right">
-                                {cat.projectCount}
-                                <span className="text-[12px] text-gray-400 ml-1">
-                                  ({share}%)
-                                </span>
-                              </td>
-                              <td className="px-4 py-2 text-[14px] text-gray-700 tabular-nums text-right">
-                                {cat.fundingTotal > 0 ? formatMoney(cat.fundingTotal) : '—'}
-                              </td>
-                              <td className="px-6 py-2 text-[14px] text-gray-500 tabular-nums text-right">
-                                {cat.broaderNihCount.toLocaleString()}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                        {dim.totalUnclassified > 0 && (
-                          <tr className="border-b border-gray-100">
-                            <td className="px-6 py-2 text-[13px] text-gray-400 italic">
-                              Not classified
-                            </td>
-                            <td className="px-4 py-2 text-[13px] text-gray-400 tabular-nums text-right">
-                              {dim.totalUnclassified}
-                            </td>
-                            <td className="px-4 py-2" />
-                            <td className="px-6 py-2" />
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DimensionCategoryTable
+                    categories={dim.categories}
+                    totalProjects={whiteSpace.totalProjects}
+                    totalUnclassified={dim.totalUnclassified}
+                    broaderHeader={whiteSpace.broaderNihScopeLabel ? 'Broader NIH' : 'NIH-wide'}
+                  />
                 )}
 
                 {dim.narrative && (

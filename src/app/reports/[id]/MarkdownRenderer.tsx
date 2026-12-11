@@ -426,6 +426,27 @@ function renderTable(lines: string[], key: number): React.ReactNode {
   const headers = rows[0]
   const body = rows.slice(1)
 
+  // White Space dimension tables carry a "Broader NIH ..." column and a
+  // sample "Projects" column — a signature no other report table has
+  // (funding, projects, trials, patents tables don't). Those tables list
+  // every category in the dimension, including many with 0 sample
+  // projects, which stacks rows of "0 | 0.0% | $0.0M" that an external
+  // review flagged as dead vertical space. Delegate to a renderer that
+  // collapses the zero-sample rows behind a toggle. Every other table
+  // falls through to the generic treatment below, untouched.
+  const broaderCol = headers.findIndex((h) => /broader nih/i.test(h))
+  const projectsCol = headers.findIndex((h) => /^projects$/i.test(h.trim()))
+  if (broaderCol >= 0 && projectsCol >= 0) {
+    return (
+      <WhiteSpaceDimensionTable
+        key={key}
+        headers={headers}
+        body={body}
+        projectsCol={projectsCol}
+      />
+    )
+  }
+
   // Editorial table treatment — hairline top/bottom borders, subtle
   // row separators, more padding, uppercase-caps header labels.
   // Reads as a data element rather than a form grid.
@@ -460,6 +481,101 @@ function renderTable(lines: string[], key: number): React.ReactNode {
               ))}
             </tr>
           ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+const WS_TABLE_HEAD_CLASS =
+  'px-4 py-3 text-left text-[11px] font-semibold text-gray-500 uppercase tracking-wider'
+const WS_TABLE_CELL_CLASS = 'px-4 py-3 text-[14px] align-top'
+
+// White Space dimension table with the zero-sample categories collapsed
+// behind a toggle. "Absent" = 0 in the sample Projects column. Present
+// categories render first; absent ones are grouped under an expandable
+// row so the table leads with signal instead of a wall of "0 | 0.0% |
+// $0.0M". Only collapses when there are enough absent rows to be worth a
+// toggle (below the threshold, the full table is clearer than a control).
+//
+// The absent rows stay mounted and use `print:table-row`, so save-as-PDF
+// shows the complete dimension even when collapsed on screen; the toggle
+// control itself is `print:hidden`. No data is dropped — the underlying
+// markdown table and the .md export are unchanged.
+const WS_COLLAPSE_THRESHOLD = 3
+
+function WhiteSpaceDimensionTable({
+  headers,
+  body,
+  projectsCol,
+}: {
+  headers: string[]
+  body: string[][]
+  projectsCol: number
+}) {
+  const [open, setOpen] = useState(false)
+  const isAbsent = (row: string[]) => (row[projectsCol] ?? '').trim() === '0'
+  const present = body.filter((r) => !isAbsent(r))
+  const absent = body.filter(isAbsent)
+  const collapse = absent.length >= WS_COLLAPSE_THRESHOLD
+  const leadRows = collapse ? present : body
+
+  return (
+    <div className="my-6 overflow-x-auto rounded-lg border border-gray-200 bg-white">
+      <table className="w-full text-sm border-collapse">
+        <thead>
+          <tr className="border-b border-gray-200 bg-gray-50/60">
+            {headers.map((header, i) => (
+              <th key={i} className={WS_TABLE_HEAD_CLASS}>
+                {processInline(header)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {leadRows.map((row, ri) => (
+            <tr
+              key={`row-${ri}`}
+              className="border-b border-gray-100 last:border-b-0 hover:bg-gray-50/50 transition-colors"
+            >
+              {row.map((cell, ci) => (
+                <td key={ci} className={`${WS_TABLE_CELL_CLASS} text-gray-700`}>
+                  {processInline(cell)}
+                </td>
+              ))}
+            </tr>
+          ))}
+          {collapse && (
+            <>
+              <tr className="border-b border-gray-100 print:hidden">
+                <td colSpan={headers.length} className="px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setOpen((o) => !o)}
+                    aria-expanded={open}
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-gray-500 hover:text-gray-700 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+                    />
+                    {open ? 'Hide' : 'Show'} {absent.length} categories with no projects in the sample
+                  </button>
+                </td>
+              </tr>
+              {absent.map((row, ri) => (
+                <tr
+                  key={`absent-${ri}`}
+                  className={`border-b border-gray-100 last:border-b-0 text-gray-400 ${open ? '' : 'hidden'} print:table-row`}
+                >
+                  {row.map((cell, ci) => (
+                    <td key={ci} className={WS_TABLE_CELL_CLASS}>
+                      {processInline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </>
+          )}
         </tbody>
       </table>
     </div>
