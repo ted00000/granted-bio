@@ -1,6 +1,8 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
+import { ChevronDown } from 'lucide-react'
 import { FundingByYearChart, CategoryDistributionChart, TrialsByPhaseChart, WhiteSpaceCoverageChart } from './charts'
 
 interface FundingByYearItem {
@@ -276,10 +278,9 @@ export function MarkdownRenderer({ content, chartData, printChartWidth, printCha
           </p>
         )
       }
-      elements.push(<ConfidenceChip key={`${i}-chip`} level={level} />)
-      if (evidence) {
-        elements.push(<EvidencePanel key={`${i}-evid`} text={evidence} />)
-      }
+      elements.push(
+        <ConfidenceDisclosure key={`${i}-conf`} level={level} evidence={evidence || undefined} />
+      )
       i++
       continue
     }
@@ -507,6 +508,54 @@ export function EvidencePanel({ text }: EvidencePanelProps) {
         </span>
         {text}
       </p>
+    </div>
+  )
+}
+
+// Collapsible confidence tag: the colored chip is always visible (the
+// at-a-glance signal), but the Evidence rationale is hidden behind it and
+// expands on click. Prior behavior rendered every Evidence panel open,
+// which stacked a gray box under every interpretive claim and consumed an
+// estimated 10-15% of a long report's vertical space (external A- review,
+// 2026-12). Collapsing by default reclaims that without losing the
+// defensibility — the evidence is one click away, still in the DOM, and
+// still exported in the .md download (which keeps the raw inline tags).
+//
+// The evidence node stays mounted and uses `hidden print:block` when
+// collapsed, so printing / save-as-PDF still shows every rationale even
+// if the reader never expanded it on screen.
+export interface ConfidenceDisclosureProps {
+  level: 'High' | 'Medium' | 'Low'
+  evidence?: string
+}
+
+export function ConfidenceDisclosure({ level, evidence }: ConfidenceDisclosureProps) {
+  const [open, setOpen] = useState(false)
+  const s = CONFIDENCE_CHIP_STYLES[level]
+
+  // No evidence to reveal — render the static chip (same as before).
+  if (!evidence) {
+    return <ConfidenceChip level={level} />
+  }
+
+  return (
+    <div className="mt-4 mb-4">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={open ? 'Hide evidence' : 'Show evidence'}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ${s.chip} hover:opacity-90 transition-opacity cursor-pointer`}
+      >
+        <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
+        {s.label}
+        <span className="opacity-60">·</span>
+        <span className="opacity-70">Evidence</span>
+        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <div className={open ? 'block' : 'hidden print:block'}>
+        <EvidencePanel text={evidence} />
+      </div>
     </div>
   )
 }
