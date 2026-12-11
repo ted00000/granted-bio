@@ -56,6 +56,34 @@ venv/
 scripts/check-states.ts
 scripts/count-projects.ts
 scripts/test-search.ts
+# One-off diagnostic / scratch scripts (listed explicitly — many tracked
+# scripts share these prefixes, so a wildcard would hide legit tooling)
+scripts/analyze-radioligand.ts
+scripts/check-latest-report-tables.ts
+scripts/check-liquid-biopsy-trials.ts
+scripts/check-new-sample-byphase.ts
+scripts/check-new-sample-stats.ts
+scripts/check-recent-reports.ts
+scripts/check-sample-exec-summary.ts
+scripts/check-sample-markdown-unknown.ts
+scripts/check-unknown-phase-trials.ts
+scripts/compare-projects.ts
+scripts/compare-samples.ts
+scripts/diagnose-trial-phases.ts
+scripts/diagnose-trial-recall.ts
+scripts/dump-sample-md.ts
+scripts/find-generating.ts
+scripts/inspect-brain-org-body.ts
+scripts/lookup-sample-ids.ts
+scripts/mark-failed.ts
+scripts/probe-missing-link-gap.ts
+scripts/test-new-lints.ts
+
+# Generated report exports (artifacts, not source). The one PDF already
+# tracked in git stays tracked; this only stops NEW exports from cluttering
+# the tree. CSVs are already covered by *.csv above.
+docs/*.pdf
+docs/data.json
 
 # ETL data files (large JSON/RTF exports)
 etl/classifications.json
