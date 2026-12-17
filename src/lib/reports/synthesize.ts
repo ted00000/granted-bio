@@ -19,12 +19,14 @@ import type {
   CompetitiveTopology,
   IPLandscapeAssessment,
   WhiteSpaceAnalysis,
+  OpportunityMap,
 } from './types'
 import { logApiUsage } from '@/lib/billing/usage'
 import { generateWhiteSpaceAnalysis, computeTopicRelevanceSignal } from './white-space'
 import type { TopicRelevanceSignal } from './types'
 import { filterTrialsAndPatentsByRelevance } from './relevance-filter'
 import { aggregateTrials } from './agents/trials'
+import { generateOpportunityMap } from './opportunity-map'
 import { detectSurprisingFindings, type SurprisingFinding } from './surprising'
 import { normalizeConfidenceTagSpacing } from './confidence-tags'
 import { sanitizeText } from './sanitize'
@@ -177,8 +179,8 @@ export async function synthesizeReport(
   // steps) but not on each other, so we fire them concurrently.
   // Previously project insights ran sequentially, adding ~30s to the
   // critical path unnecessarily.
-  stageTiming('start post-batch synthesis (project insights + surprising + next steps)')
-  const [projectInsights, surprisingFindings, nextSteps] = await Promise.all([
+  stageTiming('start post-batch synthesis (project insights + surprising + next steps + opportunity map)')
+  const [projectInsights, surprisingFindings, nextSteps, opportunityMap] = await Promise.all([
     generateProjectInsights(
       topic,
       topRelevantProjects(agentOutputs.projects.items, 10),
@@ -206,6 +208,21 @@ export async function synthesizeReport(
     generateNextSteps(topic, agentOutputs, context, whiteSpace, ipLandscape, usageTracker).catch((err) => {
       console.warn('[Synthesis Agent] next steps failed, returning empty:', err)
       return ''
+    }),
+    // Opportunity Map derives from already-generated whiteSpace +
+    // fieldMaturity + enhanced market + fundingStats — no new agent/fetch,
+    // one prose-only LLM call. Fails soft to null (section omitted).
+    generateOpportunityMap(
+      topic,
+      whiteSpace,
+      fieldMaturity,
+      agentOutputs.market.context,
+      context.fundingStats,
+      context.persona || 'researcher',
+      usageTracker,
+    ).catch((err) => {
+      console.warn('[Synthesis Agent] opportunity map failed, returning null:', err)
+      return null
     }),
   ])
   stageTiming('post-batch synthesis done')
@@ -235,7 +252,7 @@ export async function synthesizeReport(
   }
 
   // Assemble markdown report with persona-aware structure
-  const markdownContent = assembleMarkdown(topic, agentOutputs, context, executiveSummary, sectionInsights, signalsAnalysis, curatedPublications, fieldMaturity, competitiveTopology, ipLandscape, projectInsights, whiteSpace, surprisingFindings, nextSteps, scopeCollapse)
+  const markdownContent = assembleMarkdown(topic, agentOutputs, context, executiveSummary, sectionInsights, signalsAnalysis, curatedPublications, fieldMaturity, competitiveTopology, ipLandscape, projectInsights, whiteSpace, surprisingFindings, nextSteps, scopeCollapse, opportunityMap)
 
   // Run the deterministic report linter against the assembled markdown.
   // If critical violations fire and any are retry-eligible, attempt one
@@ -470,6 +487,7 @@ export async function synthesizeReport(
     competitiveTopology,
     ipLandscape,
     whiteSpace,
+    opportunityMap,
   }
 }
 
@@ -2512,6 +2530,7 @@ function assembleMarkdown(
   surprisingFindings?: SurprisingFinding[],
   nextSteps?: string,
   scopeCollapse?: ScopeCollapse,
+  opportunityMap?: OpportunityMap | null,
 ): string {
   const persona = context.persona || 'researcher'
   // Use the report's created_at date (passed in via context) so this
@@ -2597,6 +2616,12 @@ ${block}
 })()}${whiteSpace && whiteSpace.dimensions.length > 0 ? `## White Space Analysis
 
 ${renderWhiteSpace(whiteSpace)}
+
+---
+
+` : ''}${opportunityMap && opportunityMap.rows.length > 0 ? `## Commercial Opportunity Map
+
+${renderOpportunityMap(opportunityMap)}
 
 ---
 
@@ -3291,6 +3316,39 @@ function renderFieldMaturity(maturity: FieldMaturityAssessment): string {
   }
 
   return md || 'Field maturity assessment not available.\n'
+}
+
+function renderOpportunityMap(map: OpportunityMap): string {
+  if (map.rows.length === 0) return 'No qualifying opportunities to map for this topic.\n'
+
+  // Escape content for a markdown table cell — the renderer splits on "|"
+  // and treats newlines as row breaks.
+  const cell = (s: string) => (s || '').replace(/\|/g, '/').replace(/\s*\n+\s*/g, ' ').trim()
+
+  let md = ''
+  md += `*A scored view of the White Space opportunities. Attractiveness is a transparent rollup of the two columns to its left plus gap type - not a separate judgment - so every rating traces to the counts shown. "Why it matters" tags each takeaway as (observed) or (hypothesis).*\n\n`
+  md += `**Field context (applies to every row):** Maturity ${cell(map.context.maturity)} · Market ${cell(map.context.marketSize || 'not separately sized')} · NIH funding ${cell(map.context.fundingTrend)}\n\n`
+
+  md += `| Opportunity | Gap & topic coverage | Broader NIH field | Attractiveness | Why it matters |\n`
+  md += `|---|---|---|---|---|\n`
+  for (const r of map.rows) {
+    const gap =
+      r.gapSignal === 'absent-in-topic'
+        ? 'absent in topic'
+        : r.gapSignal === 'sample-under-broader'
+          ? 'under-represented'
+          : 'sparse in topic'
+    const coverage = `${gap}; ${r.sampleCount} of sample (${(r.sampleShare * 100).toFixed(1)}%)`
+    const field = `${r.fieldScale} (${r.broaderNihCount} broader-NIH)`
+    md += `| ${cell(r.categoryName)} (${cell(r.dimensionName)}) | ${cell(coverage)} | ${cell(field)} | ${r.attractiveness} | ${cell(r.rationale) || '-'} |\n`
+  }
+  md += `\n`
+
+  if (map.strategicImplications) {
+    md += map.strategicImplications + '\n\n'
+  }
+  md += `*${map.note}*\n`
+  return md
 }
 
 function renderCompetitiveTopology(topology: CompetitiveTopology): string {

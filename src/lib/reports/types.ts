@@ -493,6 +493,44 @@ export interface WhiteSpaceAnalysis {
   topicRelevance?: TopicRelevanceSignal
 }
 
+// Commercial Opportunity Map — a scored view of the White Space
+// opportunities. Every rating is DETERMINISTIC (computed in code from the
+// opportunity's own numbers), so each cell traces to a figure. The only
+// LLM-authored fields are the per-row `rationale` and the top-level
+// `strategicImplications`, which may add no new numbers. See
+// generateOpportunityMap in opportunity-map.ts.
+export type OpportunityRating = 'High' | 'Medium' | 'Low'
+
+export interface OpportunityMapRow {
+  dimensionName: string
+  categoryName: string
+  gapSignal: WhiteSpaceOpportunity['gapSignal']
+  sampleCount: number
+  sampleShare: number             // 0-1, share of the analyzed sample
+  broaderNihCount: number
+  // Deterministic ordinals, computed from the figures above.
+  fieldScale: OpportunityRating   // from broaderNihCount — how established the broader area is
+  topicOpenness: OpportunityRating // from gapSignal + sampleShare — how uncrowded the topic slice is
+  attractiveness: OpportunityRating // transparent rollup of the two above + gap type
+  attractivenessInputs: string    // human-readable inputs behind the rollup
+  // LLM-authored, grounded in the figures above (no new numbers).
+  rationale: string               // one line, tagged observed vs hypothesis
+}
+
+export interface OpportunityMap {
+  // Topic-level context band — applies to every row, shown once. These are
+  // NOT per-opportunity signals, so they are deliberately kept out of the
+  // row columns to avoid fabricating per-row differentiation.
+  context: {
+    maturity: string              // from FieldMaturityAssessment (TRL + overall)
+    marketSize: string | null     // from MarketContext.marketSize
+    fundingTrend: string          // from fundingStats.byYear, sourced
+  }
+  rows: OpportunityMapRow[]
+  strategicImplications?: string  // persona-tuned "so what"
+  note: string                    // standing caveat (sample scope + evidence vs hypothesis)
+}
+
 export interface TopicRelevanceSignal {
   /** Projects whose title or abstract explicitly mentions at least one
    *  of the topic's core tokens. */
@@ -569,6 +607,8 @@ export interface ReportData {
   surprisingFindings?: SurprisingFindingItem[]
   /** Persona-specific actionable next-steps checklist, generated at the end of synthesis. */
   nextSteps?: string
+  /** Scored view of the White Space opportunities. Null when no opportunities qualify. */
+  opportunityMap?: OpportunityMap | null
 }
 
 export interface GenerateReportOptions {
