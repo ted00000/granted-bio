@@ -428,7 +428,7 @@ export function aggregateTrials(
   // Group by phase
   const byPhase: Record<string, number> = {}
   items.forEach((t) => {
-    const phase = normalizePhase(t.phase, t.study_type)
+    const phase = normalizePhase(t.phase, t.study_type, t.study_title)
     byPhase[phase] = (byPhase[phase] || 0) + 1
   })
 
@@ -517,6 +517,23 @@ export function aggregateTrials(
 }
 
 /**
+ * Recover an explicit trial phase stated in the study title (e.g. "...in
+ * Severe TBI, Phase 3"). Highest phase wins. Requires PHASE immediately
+ * followed by the number/roman numeral as a word so stray prose doesn't
+ * match. Used only as a fallback when the structured phase field is
+ * missing/NA — see normalizePhase.
+ */
+function phaseFromTitle(title: string | null | undefined): string | null {
+  if (!title) return null
+  const t = title.toUpperCase()
+  if (/\bPHASE\s*(?:IV|4)\b/.test(t)) return 'Phase 4'
+  if (/\bPHASE\s*(?:III|3)\b/.test(t)) return 'Phase 3'
+  if (/\bPHASE\s*(?:II|2)\b/.test(t)) return 'Phase 2'
+  if (/\bPHASE\s*(?:I|1)\b/.test(t)) return 'Phase 1'
+  return null
+}
+
+/**
  * Normalize phase values for grouping. Observational studies don't have
  * phases — ClinicalTrials.gov inconsistently returns `phases: ["NA"]` or
  * omits the array entirely. Without the study_type hint, the omitted case
@@ -524,21 +541,43 @@ export function aggregateTrials(
  * same kind of study across two chart bars. Routing observational → N/A
  * keeps "Unknown" reserved for genuine data gaps (interventional with
  * missing phase).
+ *
+ * When the structured phase is missing/NA on an INTERVENTIONAL trial, fall
+ * back to the phase stated in the title. ClinicalTrials.gov sometimes
+ * leaves the phase field blank on trials whose title names it outright
+ * (e.g. BOOST-3, "...in Severe TBI, Phase 3"); without this such a trial
+ * lands in the N/A bucket and the aggregate reports "no Phase 3 trials"
+ * while the trial card and narrative correctly call it Phase 3 — the
+ * exact contradiction flagged in review. Observational trials have no
+ * phase by definition, so a stray title mention there stays N/A.
  */
-function normalizePhase(phase: string | null, studyType: string | null): string {
-  if (!phase) {
-    return studyType?.toUpperCase() === 'OBSERVATIONAL' ? 'N/A' : 'Unknown'
+function normalizePhase(
+  phase: string | null,
+  studyType: string | null,
+  title?: string | null,
+): string {
+  const p = (phase || '').toUpperCase().trim()
+  const isMissing = !p || p === 'NA' || p === 'N/A'
+  if (isMissing) {
+    const isObservational = studyType?.toUpperCase() === 'OBSERVATIONAL'
+    if (!isObservational) {
+      const fromTitle = phaseFromTitle(title)
+      if (fromTitle) return fromTitle
+    }
+    if (isObservational) return 'N/A'
+    // Interventional with no recoverable phase: preserve the prior split
+    // — a truly absent field reads as a data gap ("Unknown"), an explicit
+    // "NA" value reads as "N/A".
+    return p === '' ? 'Unknown' : 'N/A'
   }
 
-  const p = phase.toUpperCase()
   if (p.includes('PHASE1') || p === 'PHASE 1') return 'Phase 1'
   if (p.includes('PHASE2') || p === 'PHASE 2') return 'Phase 2'
   if (p.includes('PHASE3') || p === 'PHASE 3') return 'Phase 3'
   if (p.includes('PHASE4') || p === 'PHASE 4') return 'Phase 4'
   if (p.includes('EARLY')) return 'Early Phase 1'
-  if (p === 'NA' || p === 'N/A') return 'N/A'
 
-  return phase
+  return phase as string
 }
 
 /**
