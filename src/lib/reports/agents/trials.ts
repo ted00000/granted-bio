@@ -394,6 +394,37 @@ function processResults(rawResults: RawTrialResult[]): TrialsAgentOutput {
     secondary_outcomes: t.secondary_outcomes ?? null,
   }))
 
+  console.log(`[Trials Agent] Processed ${items.length} trials`)
+  return { items, ...aggregateTrials(items) }
+}
+
+/**
+ * Compute every trial roll-up (byPhase, byStatus, byPurpose,
+ * byLeadSponsorClass, byAllocation, byMasking, rigorCounts, terminated)
+ * over a given trial set. Each roll-up is over the passed items ONLY.
+ *
+ * Extracted so synthesis can recompute ALL aggregates over the kept
+ * subset after the topical-relevance filter trims trials — previously the
+ * filter reassigned items/byPhase/byStatus but left rigorCounts/masking/
+ * purpose/allocation/sponsor/terminated frozen at the pre-filter
+ * population. That mismatch produced narrative like "109 randomized of 30
+ * trials" and "8 of 180 terminated" when the displayed sample was 30.
+ * One function, called at ingest and after the filter, keeps the
+ * denominator coherent across every section.
+ */
+export function aggregateTrials(
+  items: TrialItem[],
+): Pick<
+  TrialsAgentOutput,
+  | 'byPhase'
+  | 'byStatus'
+  | 'byPurpose'
+  | 'byLeadSponsorClass'
+  | 'byAllocation'
+  | 'byMasking'
+  | 'rigorCounts'
+  | 'terminated'
+> {
   // Group by phase
   const byPhase: Record<string, number> = {}
   items.forEach((t) => {
@@ -401,11 +432,17 @@ function processResults(rawResults: RawTrialResult[]): TrialsAgentOutput {
     byPhase[phase] = (byPhase[phase] || 0) + 1
   })
 
-  // Group by status
+  // Group by status. Raw study_status is UPPER_CASE from ClinicalTrials.gov
+  // ("COMPLETED", "ACTIVE, NOT RECRUITING"); title-case it so table + chart
+  // labels read cleanly and match what the narrative references.
   const byStatus: Record<string, number> = {}
   items.forEach((t) => {
-    const status = t.study_status || 'Unknown'
-    byStatus[status] = (byStatus[status] || 0) + 1
+    const raw = (t.study_status || 'Unknown').trim()
+    const label = raw
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+    byStatus[label] = (byStatus[label] || 0) + 1
   })
 
   // Consumption push (2026-09-18) aggregates. Every roll-up is over the
@@ -467,14 +504,7 @@ function processResults(rawResults: RawTrialResult[]): TrialsAgentOutput {
     return a.nct_id.localeCompare(b.nct_id)
   })
 
-  console.log(`[Trials Agent] Processed ${items.length} trials`)
-  console.log(`  - By phase:`, byPhase)
-  console.log(`  - By purpose:`, byPurpose)
-  console.log(`  - Lead sponsor class:`, byLeadSponsorClass)
-  console.log(`  - Rigor counts:`, rigorCounts)
-
   return {
-    items,
     byPhase,
     byStatus,
     byPurpose,

@@ -9,7 +9,6 @@ import type {
   OrgStats,
   ResearcherStats,
   ProjectItem,
-  TrialItem,
   PatentItem,
   PublicationItem,
   MarketContext,
@@ -25,6 +24,7 @@ import { logApiUsage } from '@/lib/billing/usage'
 import { generateWhiteSpaceAnalysis, computeTopicRelevanceSignal } from './white-space'
 import type { TopicRelevanceSignal } from './types'
 import { filterTrialsAndPatentsByRelevance } from './relevance-filter'
+import { aggregateTrials } from './agents/trials'
 import { detectSurprisingFindings, type SurprisingFinding } from './surprising'
 import { normalizeConfidenceTagSpacing } from './confidence-tags'
 import { sanitizeText } from './sanitize'
@@ -135,12 +135,19 @@ export async function synthesizeReport(
     usageTracker,
   )
   stageTiming('relevance filter done')
-  // Replace items with the filtered/sorted list. Recompute byPhase +
-  // byStatus from the kept trials so the summary tables reflect what
-  // the reader sees in the Active Trials listing.
-  agentOutputs.trials.items = relevanceResult.trials
-  agentOutputs.trials.byPhase = recomputeTrialsByPhase(relevanceResult.trials)
-  agentOutputs.trials.byStatus = recomputeTrialsByStatus(relevanceResult.trials)
+  // Replace items with the filtered/sorted list and recompute EVERY trial
+  // roll-up over the kept set — not just byPhase/byStatus. The filter can
+  // trim trials substantially (e.g. 180 candidates -> 30 topic-relevant),
+  // and rigorCounts/byMasking/byPurpose/byAllocation/byLeadSponsorClass/
+  // terminated must track the same denominator the reader sees. Leaving
+  // them at the pre-filter population produced incoherent narrative like
+  // "109 randomized of 30 trials" and "8 of 180 terminated". aggregateTrials
+  // is the same roll-up used at ingest, so ingest and post-filter agree.
+  agentOutputs.trials = {
+    ...agentOutputs.trials,
+    items: relevanceResult.trials,
+    ...aggregateTrials(relevanceResult.trials),
+  }
   agentOutputs.patents.items = relevanceResult.patents
   // Rebuild byAssignee from the kept patents so counts match what's
   // shown in the Key Patents list and IP Concentration section.
@@ -2750,7 +2757,7 @@ This report analyzes a curated subset of NIH-funded research projects most relev
       : ''
   }
 
-**Note on Funding Figures:** Per-project funding amounts shown in this report are the sum of award totals across all budget periods for each project (not just the most recent year). Funding-by-year figures show actual spend per fiscal year drawn from the underlying NIH RePORTER budget-period rows, so a multi-year project contributes to each year it received funding. The current NIH fiscal year (Oct 1 - Sep 30) is partial when this report is generated; that year is labeled "(YTD)" in tables and charts and should not be compared directly to fully-reported prior years.
+**Note on Funding Figures:** Per-project funding amounts shown in this report are the sum of award totals across all budget periods for each project (not just the most recent year). Funding-by-year figures show actual spend per fiscal year drawn from the underlying NIH RePORTER budget-period rows, so a multi-year project contributes to each year it received funding. NIH RePORTER award and project-linkage data lags ingestion by several months, so the most recent fiscal year shown is typically an undercount that rises as awards are linked — treat it as a floor, not a final figure, and compare it cautiously against fully-reported earlier years. A fiscal year that is still in progress (Oct 1 - Sep 30), when one appears in the data, is labeled "(YTD)".
 
 **Note on Funding Attribution:** Clinical trials are surfaced through two paths — direct linkage to topically-relevant projects, *and* semantic similarity between the trial's own title and the topic (using the same vector-embedding mechanism that powers project search, gated by a dedicated trial-inclusion threshold). The second path catches trials that sit under broad institutional umbrella awards (e.g., P30 cancer center support grants, CTSA hubs) whose underlying parent grant covers many unrelated programs. Those trials are reported because their titles are clearly about the topic, but their umbrella grants' funding is *not* rolled into Total Committed Funding — only projects whose own abstracts clear the project-relevance threshold contribute to funding totals. This keeps the headline funding number topically attributable rather than inflated by institutional overhead grants that happen to host one relevant program among many.
 
@@ -4438,67 +4445,10 @@ function formatCurrency(amount: number): string {
 }
 
 /**
- * Rebuild byPhase after the topical relevance filter drops off-topic
- * trials. Original agent output includes ALL trials; the filtered list
- * excludes 'unrelated', and the phase chart / summary should agree with
- * what the reader sees in the Active Trials listing.
- *
- * Uses the same phase normalization as the trials agent so keys are
- * consistent — "PHASE1" and "PHASE 1" collapse to "Phase 1", "NA" and
- * "N/A" collapse to "N/A", etc. Without this the chart splits the same
- * kind of study across multiple bars (r19 audit: "NA":10 vs "N/A":39
- * as separate bars, plus "PHASE1"/"PHASE2" not matching the render
- * sort order that expects "Phase 1"/"Phase 2").
- */
-function recomputeTrialsByPhase(trials: TrialItem[]): Record<string, number> {
-  const counts: Record<string, number> = {}
-  for (const t of trials) {
-    const key = normalizeTrialPhase(t.phase, t.study_type)
-    counts[key] = (counts[key] || 0) + 1
-  }
-  return counts
-}
-
-/** Duplicates agents/trials.ts::normalizePhase — see that comment. */
-function normalizeTrialPhase(phase: string | null, studyType: string | null): string {
-  if (!phase) {
-    return studyType?.toUpperCase() === 'OBSERVATIONAL' ? 'N/A' : 'Unknown'
-  }
-  const p = phase.toUpperCase().trim()
-  if (p.includes('PHASE1') || p === 'PHASE 1') return 'Phase 1'
-  if (p.includes('PHASE2') || p === 'PHASE 2') return 'Phase 2'
-  if (p.includes('PHASE3') || p === 'PHASE 3') return 'Phase 3'
-  if (p.includes('PHASE4') || p === 'PHASE 4') return 'Phase 4'
-  if (p.includes('EARLY')) return 'Early Phase 1'
-  if (p === 'NA' || p === 'N/A' || p === '') return 'N/A'
-  return phase
-}
-
-/**
- * Recompute byStatus from the kept trials — mirrors recomputeTrialsByPhase.
- * Needed because the narrative surfaces status counts ("10 Terminated,
- * 2 Suspended") and the Trial Summary table shows only phase counts,
- * leaving the reader with claims they can't reconcile against what's
- * visible.
- */
-function recomputeTrialsByStatus(trials: TrialItem[]): Record<string, number> {
-  const counts: Record<string, number> = {}
-  for (const t of trials) {
-    const raw = (t.study_status || 'Unknown').trim()
-    // Normalize ClinicalTrials.gov's UPPER_SNAKE_CASE to human-readable
-    // form so table + chart labels stay clean.
-    const label = raw
-      .replace(/_/g, ' ')
-      .toLowerCase()
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-    counts[label] = (counts[label] || 0) + 1
-  }
-  return counts
-}
-
-/**
  * Rebuild byAssignee after the topical relevance filter drops off-topic
- * patents. Same rationale as recomputeTrialsByPhase.
+ * patents. Trial roll-ups are handled by aggregateTrials (agents/trials)
+ * so ingest and post-filter share one implementation; patents keep this
+ * dedicated recompute since their aggregation is just the assignee tally.
  */
 function recomputePatentsByAssignee(patents: PatentItem[]): Array<{ assignee: string; count: number }> {
   const counts = new Map<string, number>()
@@ -4534,12 +4484,34 @@ function formatYearTrendForPrompt(byYear: FundingStats['byYear']): string {
  * number as a real funding decline.
  */
 function partialFYPromptDirective(stats: FundingStats): string {
-  if (!stats.partialFYNote || !stats.currentFY) return ''
-  const fy = stats.currentFY
-  const priorFY = fy - 1
-  return `\n\n## CRITICAL — FY${fy} IS A PARTIAL YEAR
+  const currentFY = stats.currentFY
+  if (!currentFY) return ''
+
+  // Case 1: a genuine in-progress fiscal year appears in the data — its
+  // figure is YTD and must not be read as a real year-over-year move.
+  if (stats.partialFYNote) {
+    const fy = currentFY
+    const priorFY = fy - 1
+    return `\n\n## CRITICAL — FY${fy} IS A PARTIAL YEAR
 ${stats.partialFYNote}
 The FY${fy} figure shown is YTD only and reflects partial reporting. Do NOT interpret a drop from FY${priorFY} to FY${fy} as a real funding decline — it is incomplete data. When discussing recent funding trends, either exclude FY${fy} from year-over-year comparisons or explicitly label it as YTD. Never use language like "declined to" or "fell to" for FY${fy}.`
+  }
+
+  // Case 2: no in-progress FY in the data, but the latest DATA year is a
+  // recently-CLOSED fiscal year. NIH ingestion/linkage lags several
+  // months, so that year is an undercount floor — NOT a partial/YTD year
+  // and NOT proof of decline. Prevents the model from calling a closed
+  // year "incomplete / in progress" or advising readers to "revisit once
+  // the fiscal year closes" (it already has).
+  const years = Array.isArray(stats.byYear)
+    ? stats.byYear.map((y) => y.year).filter((y) => typeof y === 'number')
+    : []
+  if (years.length === 0) return ''
+  const maxDataYear = Math.max(...years)
+  if (maxDataYear >= currentFY) return ''
+  const priorFY = maxDataYear - 1
+  return `\n\n## CRITICAL — FY${maxDataYear} DATA LAGS NIH INGESTION
+FY${maxDataYear} is the most recent CLOSED fiscal year; the current fiscal year is FY${currentFY}, which has no awards in this sample yet. NIH RePORTER award and project-linkage ingestion runs several months behind, so FY${maxDataYear} counts are an UNDERCOUNT floor that will rise as more awards are linked. Do NOT describe FY${maxDataYear} as "partial", "YTD", "in progress", "incomplete fiscal year", or "not yet closed" — it closed on Sep 30, ${maxDataYear}. If FY${maxDataYear} is lower than FY${priorFY}, attribute the gap to reporting/ingestion lag and hedge it; do NOT assert a confirmed funding decline, and never advise revisiting the figure "once the fiscal year closes".`
 }
 
 // ------------------------------------------------------------------
