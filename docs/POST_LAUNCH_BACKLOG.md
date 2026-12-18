@@ -1,4 +1,4 @@
-# Parking Lot — 14SEP2026
+# Parking Lot — 18DEC2026
 
 ## Patent enrichment
 
@@ -349,3 +349,25 @@ are the improvement callouts, ranked by impact.
   post-launch. Tenant allow-lists are the workaround until then; no
   code change can compress the timeline. Revisit if M365 quarantine
   rate is still meaningful after ~30 days of organic sends.
+
+## FOA / funding-opportunity intelligence (reviewer's #1 product ask)
+
+- **Surface currently-OPEN NIH funding opportunities per topic**
+  (2026-12-18) — External review of the hyperbaric report named this the
+  single most grant-writer-actionable addition: tell a researcher which
+  active NOFO/FOA (institute, mechanism, deadline, eligibility, link)
+  could fund their proposed study, not just that NIH historically funded
+  the area via an R01. This is a NEW DATA SOURCE, which is why it was
+  deferred past the Commercial Opportunity Map (that reused existing
+  signals; this does not). Current ingest is all retrospective (RePORTER
+  awards, ClinicalTrials.gov, USPTO, PubMed) — none carry open
+  solicitations. Partway there already: projects carry `foa_number` and
+  `formatFoaClusteringForPrompt` clusters the HISTORICAL FOAs that funded
+  topic projects; the missing half is which are OPEN now. Realistic
+  shape: a small ETL pulling active NOFOs (NIH Guide / Grants.gov feed)
+  matched to the topic's institutes + keywords, with a freshness/expiry
+  model (deadlines pass; stale FOAs must drop), plus a report section
+  listing open opportunities. Scope it as its own plan (source options,
+  match strategy, expiry handling) before building. See the Commercial
+  Opportunity Map (shipped 2026-12-18) for the pattern of a grounded,
+  deterministic-first synthesis section.
