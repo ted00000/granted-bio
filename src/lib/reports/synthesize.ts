@@ -24,7 +24,7 @@ import type {
 import { logApiUsage } from '@/lib/billing/usage'
 import { generateWhiteSpaceAnalysis, computeTopicRelevanceSignal } from './white-space'
 import type { TopicRelevanceSignal } from './types'
-import { filterTrialsAndPatentsByRelevance } from './relevance-filter'
+import { filterTrialsAndPatentsByRelevance, annotateProjectsByRelevance } from './relevance-filter'
 import { aggregateTrials } from './agents/trials'
 import { generateOpportunityMap } from './opportunity-map'
 import { detectSurprisingFindings, type SurprisingFinding } from './surprising'
@@ -154,6 +154,15 @@ export async function synthesizeReport(
   // Rebuild byAssignee from the kept patents so counts match what's
   // shown in the Key Patents list and IP Concentration section.
   agentOutputs.patents.byAssignee = recomputePatentsByAssignee(relevanceResult.patents)
+
+  // Topical-relevance verdicts for the top-by-similarity projects. Runs
+  // in place, annotating only the candidates that can reach the "Top
+  // Projects by Relevance" list (topRelevantProjects ranks by verdict
+  // then similarity). Does NOT trim or reorder the full project array —
+  // white space, funding stats, and every other consumer still see all
+  // projects. Fails open. See annotateProjectsByRelevance for why pure
+  // cosine similarity surfaces off-topic methodology-adjacent work.
+  await annotateProjectsByRelevance(topic, agentOutputs.projects.items, usageTracker)
 
   // Generate all LLM content in parallel (first batch)
   stageTiming('start main synthesis batch')
@@ -4120,10 +4129,30 @@ function renderFundingLandscape(stats: FundingStats, insight: string): string {
 // sections may re-order for their own purposes) and a defensive re-sort
 // so we don't rely on upstream ordering guarantees the type doesn't
 // enforce.
+// Verdict rank for the top-projects sort. Lower sorts first. Projects
+// judged "relevant" lead; "tangential" and unjudged projects (undefined —
+// lower-similarity, never reached the verdict pass) share the middle;
+// "unrelated" sinks to the bottom so it only surfaces when nothing better
+// fills the slot. See annotateProjectsByRelevance.
+function relevanceRank(p: ProjectItem): number {
+  switch (p.topicalRelevance) {
+    case 'relevant':
+      return 0
+    case 'unrelated':
+      return 2
+    default:
+      return 1
+  }
+}
+
 function topRelevantProjects(projects: ProjectItem[], n: number): ProjectItem[] {
   return projects
     .slice()
-    .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
+    .sort((a, b) => {
+      const rankDiff = relevanceRank(a) - relevanceRank(b)
+      if (rankDiff !== 0) return rankDiff
+      return (b.similarity ?? 0) - (a.similarity ?? 0)
+    })
     .slice(0, n)
 }
 
